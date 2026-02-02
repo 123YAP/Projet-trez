@@ -187,8 +187,9 @@ class GoogleService:
         sheets_config = {
             'Transactions': [
                 'id', 'date_operation', 'date_valeur', 'nature', 'debit', 'credit',
-                'devise', 'libelle_interbancaire', 'details', 'category_id',
-                'justificatif_path', 'compte_iban', 'compte_nom', 'import_date', 'hash_unique', 'montant'
+                'devise', 'libelle_interbancaire', 'details', 'category_ids',
+                'justificatif_path', 'justificatif_link', 'justificatif_filename',
+                'compte_iban', 'compte_nom', 'import_date', 'hash_unique', 'montant'
             ],
             'Categories': [
                 'id', 'name', 'type', 'color', 'icon', 'is_default', 'created_at'
@@ -245,25 +246,83 @@ class GoogleService:
             return None
         try:
             ws = spreadsheet.worksheet(name)
-            # Vérifier si le header 'montant' existe pour Transactions
+            # Vérifier si les headers nécessaires existent pour Transactions
             if name == 'Transactions':
                 try:
                     headers = ws.row_values(1)
+                    headers_to_add = []
+                    
                     if 'montant' not in headers:
-                        # D'abord redimensionner la feuille si nécessaire
+                        headers_to_add.append('montant')
+                    
+                    # Ajouter category_ids si pas présent (et migrer category_id si existe)
+                    if 'category_ids' not in headers:
+                        headers_to_add.append('category_ids')
+                        
+                        # Migration: si category_id existe, on va migrer les données
+                        if 'category_id' in headers:
+                            logger.info(" Migration: category_id → category_ids détectée")
+                            self._migrate_category_id_to_ids(ws)
+                    
+                    # Ajouter les champs de justificatif si manquants
+                    if 'justificatif_link' not in headers:
+                        headers_to_add.append('justificatif_link')
+                    if 'justificatif_filename' not in headers:
+                        headers_to_add.append('justificatif_filename')
+                    
+                    # Ajouter les headers manquants
+                    for header in headers_to_add:
                         next_col = len(headers) + 1
                         if ws.col_count < next_col:
                             ws.resize(cols=next_col)
-                            logger.info(f" Feuille redimensionnee a {next_col} colonnes")
-                        # Ajouter le header montant
-                        ws.update_cell(1, next_col, 'montant')
-                        logger.info(f" Header 'montant' ajoute a la feuille Transactions")
+                        ws.update_cell(1, next_col, header)
+                        headers.append(header)
+                        logger.info(f" Header '{header}' ajouté à la feuille Transactions")
+                        
                 except Exception as e:
-                    logger.warning(f" Impossible d'ajouter le header montant: {e}")
+                    logger.warning(f" Impossible d'ajouter les headers: {e}")
             return ws
         except Exception as e:
             logger.error(f" Erreur get_worksheet({name}): {e}")
             return None
+    
+    def _migrate_category_id_to_ids(self, worksheet: gspread.Worksheet):
+        """Migre les anciennes données category_id vers category_ids."""
+        try:
+            headers = worksheet.row_values(1)
+            if 'category_id' not in headers:
+                return
+            
+            category_id_col = headers.index('category_id') + 1
+            all_values = worksheet.get_all_values()
+            
+            # Préparer les mises à jour batch
+            updates = []
+            for i, row in enumerate(all_values[1:], start=2):  # Skip header
+                if len(row) > category_id_col - 1:
+                    old_cat_id = row[category_id_col - 1].strip()
+                    if old_cat_id and old_cat_id != '':
+                        # Ajouter à la colonne category_ids
+                        col_letter = self._col_number_to_letter(len(headers) + 1)
+                        updates.append({
+                            'range': f'{col_letter}{i}',
+                            'values': [[old_cat_id]]
+                        })
+            
+            if updates:
+                worksheet.batch_update(updates)
+                logger.info(f" Migré {len(updates)} category_id vers category_ids")
+        except Exception as e:
+            logger.error(f" Erreur migration category_id: {e}")
+    
+    def _col_number_to_letter(self, n: int) -> str:
+        """Convertit un numéro de colonne (1-indexed) en lettre (A, B, ..., Z, AA, AB, ...)."""
+        result = ""
+        while n > 0:
+            n -= 1
+            result = chr(65 + (n % 26)) + result
+            n //= 26
+        return result
     
     # ==========================================
     # MÉTHODES CRUD GÉNÉRIQUES
@@ -390,6 +449,7 @@ class GoogleService:
         """Récupère toutes les lignes d'une feuille (depuis le cache si disponible)."""
         # Utiliser le cache si disponible
         if not force_refresh and self._cache_loaded.get(sheet_name, False):
+            logger.debug(f"[CACHE] Returning {len(self._cache.get(sheet_name, []))} rows from cache for {sheet_name}")
             return self._cache.get(sheet_name, [])
         
         # Sinon, charger depuis Google Sheets
@@ -423,18 +483,39 @@ class GoogleService:
         """Récupère une ligne par son ID."""
         rows = self.get_all_rows(sheet_name)
         for row in rows:
-            if row.get('id') == id:
-                return row
+            # Normalize both IDs for comparison
+            row_id = row.get('id')
+            try:
+                if row_id is not None and int(float(str(row_id))) == int(float(str(id))):
+                    return row
+            except (ValueError, TypeError):
+                if str(row_id) == str(id):
+                    return row
         return None
     
     def update_row(self, sheet_name: str, id: int, data: Dict[str, Any]) -> bool:
         """Met à jour une ligne par son ID."""
         # D'abord mettre à jour le cache
+        updated_in_cache = False
         if sheet_name in self._cache:
             for i, row in enumerate(self._cache[sheet_name]):
-                if row.get('id') == id:
-                    self._cache[sheet_name][i].update(data)
-                    break
+                row_id = row.get('id')
+                # Normalize ID comparison
+                try:
+                    if row_id is not None and int(float(str(row_id))) == int(float(str(id))):
+                        self._cache[sheet_name][i].update(data)
+                        updated_in_cache = True
+                        logger.debug(f"[CACHE] Updated {sheet_name} id={id} in cache: {data}")
+                        break
+                except (ValueError, TypeError):
+                    if str(row_id) == str(id):
+                        self._cache[sheet_name][i].update(data)
+                        updated_in_cache = True
+                        logger.debug(f"[CACHE] Updated {sheet_name} id={id} in cache: {data}")
+                        break
+        
+        if not updated_in_cache:
+            logger.warning(f"[CACHE] Could not update {sheet_name} id={id} in cache - not found")
         
         # Puis mettre à jour Google Sheets en arrière-plan
         worksheet = self.get_worksheet(sheet_name)
@@ -469,10 +550,14 @@ class GoogleService:
                     while len(row) <= col_idx:
                         row.append('')
                     row[col_idx] = str(value)
+                    logger.info(f"[SHEETS] Updating {sheet_name} id={id}: {key} = '{value}' (col {col_idx})")
             
             worksheet.update(f'A{row_idx}', [row])
+            logger.info(f"[SHEETS] Successfully updated row {row_idx} in {sheet_name}")
         except Exception as e:
-            logger.warning(f" update_row: erreur Google Sheets (cache OK): {e}")
+            logger.error(f" update_row: erreur Google Sheets (cache OK): {e}")
+            import traceback
+            traceback.print_exc()
         
         return True
     
@@ -497,6 +582,75 @@ class GoogleService:
             logger.warning(f" delete_row: erreur Google Sheets (cache OK): {e}")
         
         return True
+    
+    def bulk_delete_rows(self, sheet_name: str, ids: List[int]) -> int:
+        """Supprime plusieurs lignes en une seule opération (optimisé)."""
+        if not ids:
+            return 0
+        
+        # D'abord supprimer du cache
+        if sheet_name in self._cache:
+            ids_set = set(ids)
+            original_count = len(self._cache[sheet_name])
+            self._cache[sheet_name] = [r for r in self._cache[sheet_name] if r.get('id') not in ids_set]
+            cache_deleted = original_count - len(self._cache[sheet_name])
+            logger.info(f"[CACHE] Deleted {cache_deleted} rows from cache")
+        
+        # Puis supprimer de Google Sheets en utilisant batch delete
+        worksheet = self.get_worksheet(sheet_name)
+        if not worksheet:
+            return len(ids)  # Cache mis à jour
+        
+        try:
+            # Get all data once
+            all_values = worksheet.get_all_values()
+            if len(all_values) <= 1:  # Only header
+                return 0
+            
+            # Find row indices to delete
+            ids_set = set(ids)
+            rows_to_delete = []
+            
+            for i, row in enumerate(all_values[1:], start=2):  # Start at 2 (skip header)
+                if row:  # Check row is not empty
+                    try:
+                        row_id = int(float(str(row[0]))) if row[0] else None
+                        if row_id in ids_set:
+                            rows_to_delete.append(i)
+                    except (ValueError, TypeError, IndexError):
+                        continue
+            
+            if not rows_to_delete:
+                logger.warning(f"[SHEETS] No rows found to delete for IDs: {ids}")
+                return 0
+            
+            # Sort in reverse to delete from bottom to top (avoid index shifting)
+            rows_to_delete.sort(reverse=True)
+            
+            # Batch delete using gspread's batch_update with DeleteDimensionRequest
+            # Group consecutive rows for efficiency
+            delete_count = 0
+            batch_size = 10  # Delete max 10 rows per API call to avoid quota issues
+            
+            for i in range(0, len(rows_to_delete), batch_size):
+                batch = rows_to_delete[i:i+batch_size]
+                for row_idx in batch:
+                    worksheet.delete_rows(row_idx)
+                    delete_count += 1
+                
+                # Small delay between batches to avoid quota
+                if i + batch_size < len(rows_to_delete):
+                    import time
+                    time.sleep(0.1)
+            
+            logger.info(f"[SHEETS] Deleted {delete_count} rows from {sheet_name}")
+            return delete_count
+            
+        except Exception as e:
+            logger.error(f" bulk_delete_rows: {e}")
+            import traceback
+            traceback.print_exc()
+            return cache_deleted if 'cache_deleted' in locals() else len(ids)
     
     def find_rows(self, sheet_name: str, filters: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Trouve des lignes avec des filtres."""
@@ -654,6 +808,44 @@ class GoogleService:
             
         except Exception as e:
             logger.error(f" Erreur creation dossier: {e}")
+            return None
+    
+    def get_or_create_folder(self, name: str, parent_id: str = None) -> Optional[str]:
+        """Récupère ou crée un dossier dans Drive."""
+        if not self.drive_service:
+            return None
+        
+        parent = parent_id or self.drive_folder_id
+        
+        try:
+            # Search for existing folder
+            query = f"name='{name}' and mimeType='application/vnd.google-apps.folder'"
+            if parent:
+                query += f" and '{parent}' in parents"
+            query += " and trashed=false"
+            
+            results = self.drive_service.files().list(
+                q=query,
+                spaces='drive',
+                fields='files(id, name)',
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True
+            ).execute()
+            
+            files = results.get('files', [])
+            
+            if files:
+                # Folder exists, return its ID
+                folder_id = files[0]['id']
+                logger.info(f" Dossier '{name}' trouvé: {folder_id}")
+                return folder_id
+            else:
+                # Create folder
+                logger.info(f" Création du dossier '{name}'")
+                return self.create_subfolder(name, parent_id=parent)
+                
+        except Exception as e:
+            logger.error(f" Erreur get_or_create_folder: {e}")
             return None
 
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { 
   Tag, 
   ChevronRight, 
@@ -7,7 +7,10 @@ import {
   TrendingUp,
   Sparkles,
   Plus,
-  X
+  X,
+  Upload,
+  File,
+  Trash
 } from 'lucide-react';
 import type { Transaction, Category } from '../types';
 
@@ -26,6 +29,10 @@ export function CategorizeView() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showNewCategory, setShowNewCategory] = useState(false);
+  const [selectedCategories, setSelectedCategories] = useState<Set<number>>(new Set());
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [newCategory, setNewCategory] = useState({
     name: '',
     type: 'depense' as 'recette' | 'depense',
@@ -61,18 +68,44 @@ export function CategorizeView() {
     }
   };
 
-  const handleCategorize = async (categoryId: number) => {
-    const tx = transactions[currentIndex];
-    if (!tx?.id) return;
+  const toggleCategory = (categoryId: number) => {
+    const newSelected = new Set(selectedCategories);
+    if (newSelected.has(categoryId)) {
+      newSelected.delete(categoryId);
+    } else {
+      newSelected.add(categoryId);
+    }
+    setSelectedCategories(newSelected);
+  };
 
+  const handleCategorize = async () => {
+    const tx = transactions[currentIndex];
+    if (!tx?.id || selectedCategories.size === 0) return;
+
+    setUploading(true);
     try {
+      // 1. Assign categories
       await fetch(`${API_BASE}/api/transactions/${tx.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ category_id: categoryId }),
+        body: JSON.stringify({ category_ids: Array.from(selectedCategories) }),
       });
 
-      // Passer à la suivante
+      // 2. Upload attachment if file is selected
+      if (selectedFile) {
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+
+        await fetch(`${API_BASE}/api/transactions/${tx.id}/attachment`, {
+          method: 'POST',
+          body: formData,
+        });
+      }
+
+      // Reset selection and move to next
+      setSelectedCategories(new Set());
+      setSelectedFile(null);
+      
       if (currentIndex < transactions.length - 1) {
         setCurrentIndex(prev => prev + 1);
       } else {
@@ -80,6 +113,31 @@ export function CategorizeView() {
       }
     } catch (err) {
       console.error('Erreur:', err);
+      alert('Erreur lors de la catégorisation');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const skipTransaction = () => {
+    setSelectedCategories(new Set());
+    setSelectedFile(null);
+    if (currentIndex < transactions.length - 1) {
+      setCurrentIndex(prev => prev + 1);
+    }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setSelectedFile(file);
+    }
+  };
+
+  const removeFile = () => {
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
     }
   };
 
@@ -364,6 +422,89 @@ export function CategorizeView() {
         )}
       </div>
 
+      {/* Attachment Upload Section */}
+      <div className="glass rounded-xl p-4 mb-6">
+        <h3 className="text-sm font-medium text-slate-400 mb-3">Justificatif (optionnel)</h3>
+        
+        {!selectedFile ? (
+          <div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              onChange={handleFileSelect}
+              className="hidden"
+              accept="image/*,.pdf,.doc,.docx"
+            />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg border-2 border-dashed border-slate-700 hover:border-primary-500/50 hover:bg-primary-500/5 transition-all text-slate-400 hover:text-slate-300"
+            >
+              <Upload className="w-5 h-5" />
+              <span>Ajouter un justificatif</span>
+            </button>
+            <p className="text-xs text-slate-600 mt-2 text-center">
+              Image, PDF, ou document Word
+            </p>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 p-3 rounded-lg bg-slate-800/50 border border-slate-700">
+            <div className="w-10 h-10 rounded-lg bg-primary-500/10 flex items-center justify-center flex-shrink-0">
+              <File className="w-5 h-5 text-primary-400" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-slate-200 truncate">{selectedFile.name}</p>
+              <p className="text-xs text-slate-500">
+                {(selectedFile.size / 1024).toFixed(0)} KB
+              </p>
+            </div>
+            <button
+              onClick={removeFile}
+              className="p-2 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-red-400 transition-colors"
+              title="Retirer le fichier"
+            >
+              <Trash className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Selected Categories Preview */}
+      {selectedCategories.size > 0 && (
+        <div className="glass rounded-xl p-4 mb-6">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-medium text-slate-400">Catégories sélectionnées</h3>
+            <button
+              onClick={() => setSelectedCategories(new Set())}
+              className="text-xs text-slate-500 hover:text-slate-400 flex items-center gap-1"
+            >
+              <X className="w-3 h-3" />
+              Tout effacer
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {Array.from(selectedCategories).map((catId) => {
+              const cat = categories.find(c => c.id === catId);
+              if (!cat) return null;
+              return (
+                <span 
+                  key={catId}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium"
+                  style={{ 
+                    backgroundColor: `${cat.color}20`,
+                    color: cat.color,
+                    borderWidth: '1px',
+                    borderColor: `${cat.color}40`
+                  }}
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  {cat.name}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Category selection */}
       {categories.length === 0 ? (
         <div className="glass rounded-xl p-8 text-center">
@@ -389,17 +530,29 @@ export function CategorizeView() {
               {depenseCategories.map((cat) => (
                 <button
                   key={cat.id}
-                  onClick={() => handleCategorize(cat.id)}
-                  className="flex items-center gap-2 p-3 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-red-500/30 hover:bg-red-500/5 transition-all group text-left"
+                  onClick={() => toggleCategory(cat.id)}
+                  className={`flex items-center gap-2 p-3 rounded-xl border transition-all group text-left ${
+                    selectedCategories.has(cat.id)
+                      ? 'bg-red-500/10 border-red-500/50'
+                      : 'bg-slate-900/50 border-slate-800 hover:border-red-500/30 hover:bg-red-500/5'
+                  }`}
                 >
-                  <div 
-                    className="w-3 h-3 rounded-full"
-                    style={{ backgroundColor: cat.color }}
-                  />
-                  <span className="text-sm text-slate-300 group-hover:text-slate-100 transition-colors flex-1 truncate">
-                    {cat.name}
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-slate-600 opacity-0 group-hover:opacity-100 transition-opacity" />
+                  <div className="flex items-center gap-2 flex-1">
+                    {selectedCategories.has(cat.id) ? (
+                      <div className="w-4 h-4 rounded border-2 border-red-500 bg-red-500 flex items-center justify-center flex-shrink-0">
+                        <Check className="w-3 h-3 text-white" strokeWidth={3} />
+                      </div>
+                    ) : (
+                      <div className="w-4 h-4 rounded border-2 border-slate-600 flex-shrink-0" />
+                    )}
+                    <div 
+                      className="w-2 h-2 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: cat.color }}
+                    />
+                    <span className="text-sm text-slate-300 group-hover:text-slate-100 transition-colors truncate">
+                      {cat.name}
+                    </span>
+                  </div>
                 </button>
               ))}
               {/* Bouton ajouter catégorie dépense */}
@@ -426,17 +579,29 @@ export function CategorizeView() {
               {recetteCategories.map((cat) => (
                 <button
                   key={cat.id}
-                  onClick={() => handleCategorize(cat.id)}
-                  className="flex items-center gap-2 p-3 rounded-xl bg-slate-900/50 border border-slate-800 hover:border-emerald-500/30 hover:bg-emerald-500/5 transition-all group text-left"
+                  onClick={() => toggleCategory(cat.id)}
+                  className={`flex items-center gap-2 p-3 rounded-xl border transition-all group text-left ${
+                    selectedCategories.has(cat.id)
+                      ? 'bg-emerald-500/10 border-emerald-500/50'
+                      : 'bg-slate-900/50 border-slate-800 hover:border-emerald-500/30 hover:bg-emerald-500/5'
+                  }`}
                 >
-                  <div 
-                    className="w-3 h-3 rounded-full"
-                    style={{ backgroundColor: cat.color }}
-                  />
-                  <span className="text-sm text-slate-300 group-hover:text-slate-100 transition-colors flex-1 truncate">
-                    {cat.name}
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-slate-600 opacity-0 group-hover:opacity-100 transition-opacity" />
+                  <div className="flex items-center gap-2 flex-1">
+                    {selectedCategories.has(cat.id) ? (
+                      <div className="w-4 h-4 rounded border-2 border-emerald-500 bg-emerald-500 flex items-center justify-center flex-shrink-0">
+                        <Check className="w-3 h-3 text-white" strokeWidth={3} />
+                      </div>
+                    ) : (
+                      <div className="w-4 h-4 rounded border-2 border-slate-600 flex-shrink-0" />
+                    )}
+                    <div 
+                      className="w-2 h-2 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: cat.color }}
+                    />
+                    <span className="text-sm text-slate-300 group-hover:text-slate-100 transition-colors truncate">
+                      {cat.name}
+                    </span>
+                  </div>
                 </button>
               ))}
               {/* Bouton ajouter catégorie recette */}
@@ -455,14 +620,34 @@ export function CategorizeView() {
         </div>
       )}
 
-      {/* Skip action */}
-      <div className="mt-8 flex justify-center">
+      {/* Actions */}
+      <div className="mt-8 flex items-center justify-between">
         <button
-          onClick={() => setCurrentIndex(prev => Math.min(prev + 1, transactions.length - 1))}
+          onClick={skipTransaction}
           className="text-sm text-slate-500 hover:text-slate-400 transition-colors"
         >
           Passer pour l'instant →
         </button>
+        
+        {selectedCategories.size > 0 && (
+          <button
+            onClick={handleCategorize}
+            disabled={uploading}
+            className="flex items-center gap-2 px-6 py-3 rounded-xl bg-primary-500 text-white hover:bg-primary-600 transition-all shadow-lg hover:shadow-glow disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {uploading ? (
+              <>
+                <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Enregistrement...
+              </>
+            ) : (
+              <>
+                <Check className="w-5 h-5" />
+                Valider ({selectedCategories.size} catégorie{selectedCategories.size > 1 ? 's' : ''})
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   TrendingDown, 
   TrendingUp, 
@@ -10,11 +11,15 @@ import {
   Calendar,
   Wallet,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  Trash2,
+  Check,
+  Plus
 } from 'lucide-react';
 import type { Transaction, Category, Compte, TransactionFilters } from '../types';
 
 import { API_BASE } from '../config';
+import { TransactionDetailModal } from './TransactionDetailModal';
 
 const DEFAULT_FILTERS: TransactionFilters = {
   compte: null,
@@ -37,6 +42,9 @@ export function TransactionList() {
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState<TransactionFilters>(DEFAULT_FILTERS);
   const [expandedComptes, setExpandedComptes] = useState<Set<string>>(new Set());
+  const [selectedTransactions, setSelectedTransactions] = useState<Set<number>>(new Set());
+  const [showCategorySelector, setShowCategorySelector] = useState<number | null>(null);
+  const [selectedTransactionDetail, setSelectedTransactionDetail] = useState<Transaction | null>(null);
 
   useEffect(() => {
     fetchComptes();
@@ -174,6 +182,91 @@ export function TransactionList() {
     return acc;
   }, {} as Record<string, Transaction[]>);
 
+  const toggleSelection = (id: number) => {
+    const newSelected = new Set(selectedTransactions);
+    if (newSelected.has(id)) {
+      newSelected.delete(id);
+    } else {
+      newSelected.add(id);
+    }
+    setSelectedTransactions(newSelected);
+  };
+
+  const toggleAll = (ids: number[]) => {
+    const allSelected = ids.every(id => selectedTransactions.has(id));
+    const newSelected = new Set(selectedTransactions);
+    
+    if (allSelected) {
+      ids.forEach(id => newSelected.delete(id));
+    } else {
+      ids.forEach(id => newSelected.add(id));
+    }
+    setSelectedTransactions(newSelected);
+  };
+
+  const deleteSelected = async () => {
+    if (!window.confirm(`Voulez-vous vraiment supprimer ${selectedTransactions.size} transaction(s) ?`)) {
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/transactions/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: Array.from(selectedTransactions) }),
+      });
+      
+      if (response.ok) {
+        setSelectedTransactions(new Set());
+        fetchTransactions();
+        fetchComptes();
+      } else {
+        alert('Erreur lors de la suppression des transactions');
+      }
+    } catch (err) {
+      console.error('Erreur lors de la suppression:', err);
+      alert('Erreur lors de la suppression des transactions');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeCategory = async (transactionId: number, categoryId: number) => {
+    try {
+      const response = await fetch(`${API_BASE}/api/transactions/${transactionId}/categories/${categoryId}`, {
+        method: 'DELETE',
+      });
+      
+      if (response.ok) {
+        fetchTransactions();
+      } else {
+        alert('Erreur lors de la suppression de la catégorie');
+      }
+    } catch (err) {
+      console.error('Erreur:', err);
+      alert('Erreur lors de la suppression de la catégorie');
+    }
+  };
+
+  const addCategory = async (transactionId: number, categoryId: number) => {
+    try {
+      const response = await fetch(`${API_BASE}/api/transactions/${transactionId}/categories/${categoryId}`, {
+        method: 'POST',
+      });
+      
+      if (response.ok) {
+        setShowCategorySelector(null);
+        fetchTransactions();
+      } else {
+        alert('Erreur lors de l\'ajout de la catégorie');
+      }
+    } catch (err) {
+      console.error('Erreur:', err);
+      alert('Erreur lors de l\'ajout de la catégorie');
+    }
+  };
+
   return (
     <div className="animate-fade-in">
       {/* Header */}
@@ -194,6 +287,16 @@ export function TransactionList() {
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           Actualiser
         </button>
+        
+        {selectedTransactions.size > 0 && (
+          <button
+            onClick={deleteSelected}
+            className="ml-4 flex items-center gap-2 px-4 py-2 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20 transition-colors"
+          >
+            <Trash2 className="w-4 h-4" />
+            Supprimer ({selectedTransactions.size})
+          </button>
+        )}
       </div>
 
       {/* Search & Filters */}
@@ -416,6 +519,25 @@ export function TransactionList() {
                     <table className="w-full">
                       <thead>
                         <tr className="border-b border-slate-800/30">
+                          <th className="w-10 p-3 text-left">
+                            <div 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleAll(txs.map(t => t.id).filter((id): id is number => !!id));
+                              }}
+                              className={`
+                                w-5 h-5 rounded border cursor-pointer flex items-center justify-center transition-all duration-200
+                                ${txs.length > 0 && txs.every(tx => tx.id && selectedTransactions.has(tx.id))
+                                  ? 'bg-primary-500 border-primary-500 text-white'
+                                  : 'bg-slate-800/50 border-slate-600 hover:border-slate-500'
+                                }
+                              `}
+                            >
+                              {txs.length > 0 && txs.every(tx => tx.id && selectedTransactions.has(tx.id)) && (
+                                <Check className="w-3.5 h-3.5" strokeWidth={3} />
+                              )}
+                            </div>
+                          </th>
                           <th className="text-left p-3 text-xs font-medium text-slate-500 uppercase tracking-wider">
                             Date
                           </th>
@@ -437,8 +559,32 @@ export function TransactionList() {
                           return (
                             <tr 
                               key={tx.id || index}
-                              className="hover:bg-slate-800/20 transition-colors"
+                              onClick={() => setSelectedTransactionDetail(tx)}
+                              className={`cursor-pointer transition-colors ${
+                                tx.id && selectedTransactions.has(tx.id) 
+                                  ? 'bg-primary-500/5 hover:bg-primary-500/10' 
+                                  : 'hover:bg-slate-800/20'
+                              }`}
                             >
+                              <td className="p-3">
+                                <div 
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (tx.id) toggleSelection(tx.id);
+                                  }}
+                                  className={`
+                                    w-5 h-5 rounded border cursor-pointer flex items-center justify-center transition-all duration-200
+                                    ${tx.id && selectedTransactions.has(tx.id)
+                                      ? 'bg-primary-500 border-primary-500 text-white'
+                                      : 'bg-slate-800/50 border-slate-600 hover:border-slate-500'
+                                    }
+                                  `}
+                                >
+                                  {tx.id && selectedTransactions.has(tx.id) && (
+                                    <Check className="w-3.5 h-3.5" strokeWidth={3} />
+                                  )}
+                                </div>
+                              </td>
                               <td className="p-3">
                                 <span className="text-sm text-slate-400">
                                   {formatDate(tx.date_operation)}
@@ -472,23 +618,63 @@ export function TransactionList() {
                                 </div>
                               </td>
                               <td className="p-3">
-                                {tx.category ? (
-                                  <span 
-                                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium"
-                                    style={{ 
-                                      backgroundColor: `${tx.category.color}20`,
-                                      color: tx.category.color 
-                                    }}
-                                  >
-                                    <Tag className="w-3 h-3" />
-                                    {tx.category.name}
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-500">
-                                    <Tag className="w-3 h-3" />
-                                    Non catégorisé
-                                  </span>
-                                )}
+                                <div className="flex flex-wrap gap-1 items-center relative">
+                                  {tx.categories && tx.categories.length > 0 ? (
+                                    <>
+                                      {tx.categories.map((cat, idx) => (
+                                        <span 
+                                          key={idx}
+                                          className="group/cat inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium relative"
+                                          style={{ 
+                                            backgroundColor: `${cat.color}20`,
+                                            color: cat.color 
+                                          }}
+                                        >
+                                          <Tag className="w-2.5 h-2.5" />
+                                          {cat.name}
+                                          <button
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (tx.id) removeCategory(tx.id, cat.id);
+                                            }}
+                                            className="opacity-0 group-hover/cat:opacity-100 ml-0.5 hover:scale-110 transition-all"
+                                            title="Retirer cette catégorie"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </span>
+                                      ))}
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setShowCategorySelector(showCategorySelector === tx.id ? null : tx.id || null);
+                                        }}
+                                        className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-300 transition-colors"
+                                        title="Ajouter une catégorie"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium bg-slate-800 text-slate-500">
+                                        <Tag className="w-3 h-3" />
+                                        Non catégorisé
+                                      </span>
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setShowCategorySelector(showCategorySelector === tx.id ? null : tx.id || null);
+                                        }}
+                                        className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-300 transition-colors"
+                                        title="Ajouter une catégorie"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                  
+                                </div>
                               </td>
                               <td className="p-3 text-right">
                                 <span className={`text-sm font-medium ${isDebit ? 'text-red-400' : 'text-emerald-400'}`}>
@@ -506,6 +692,101 @@ export function TransactionList() {
             );
           })}
         </div>
+      )}
+
+      {/* Transaction Detail Modal */}
+      {selectedTransactionDetail && (
+        <TransactionDetailModal
+          transaction={selectedTransactionDetail}
+          onClose={() => setSelectedTransactionDetail(null)}
+          onUpdate={() => {
+            fetchTransactions();
+            setSelectedTransactionDetail(null);
+          }}
+        />
+      )}
+
+      {/* Category Selector Modal - Using Portal for proper viewport centering */}
+      {showCategorySelector !== null && createPortal(
+        <>
+          {/* Backdrop */}
+          <div 
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: 'rgba(0, 0, 0, 0.2)',
+              backdropFilter: 'blur(8px)',
+              zIndex: 9998
+            }}
+            onClick={() => setShowCategorySelector(null)}
+          />
+          
+          {/* Modal */}
+          <div 
+            style={{
+              position: 'fixed',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              zIndex: 9999,
+              width: '90vw',
+              maxWidth: '28rem',
+              background: 'rgba(15, 23, 42, 0.85)',
+              backdropFilter: 'blur(16px)',
+              border: '1px solid rgba(71, 85, 105, 0.3)',
+              borderRadius: '0.75rem',
+              padding: '1rem',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 10px 10px -5px rgba(0, 0, 0, 0.04)'
+            }}
+            className="animate-slide-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3 pb-3 border-b border-slate-700/50">
+              <span className="text-sm font-medium text-slate-300">Ajouter une catégorie</span>
+              <button
+                onClick={() => setShowCategorySelector(null)}
+                className="p-1 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-slate-300 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="max-h-[60vh] overflow-y-auto space-y-1.5">
+              {(() => {
+                const selectedTx = transactions.find(t => t.id === showCategorySelector);
+                const availableCategories = categories.filter(
+                  cat => !selectedTx?.categories?.some(tc => tc.id === cat.id)
+                );
+                
+                return availableCategories.length > 0 ? (
+                  availableCategories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      onClick={() => {
+                        if (showCategorySelector) addCategory(showCategorySelector, cat.id);
+                      }}
+                      className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-slate-700/50 transition-colors flex items-center gap-3"
+                    >
+                      <div 
+                        className="w-3 h-3 rounded-full flex-shrink-0"
+                        style={{ backgroundColor: cat.color }}
+                      />
+                      <span className="text-sm text-slate-200 flex-1">{cat.name}</span>
+                      <span className="text-xs text-slate-500">({cat.type})</span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="text-sm text-slate-400 py-4 text-center">
+                    Toutes les catégories sont assignées
+                  </p>
+                );
+              })()}
+            </div>
+          </div>
+        </>,
+        document.body
       )}
     </div>
   );

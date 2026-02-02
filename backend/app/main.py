@@ -12,6 +12,7 @@ from pydantic import BaseModel
 import os
 import json
 import hashlib
+import logging
 
 from .parser import SGCSVParser
 from .repositories import (
@@ -30,6 +31,9 @@ from .services.auth_service import (
     get_current_user,
     verify_token,
 )
+
+# Configure logging
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="AECS Tresorerie API",
@@ -178,7 +182,7 @@ async def import_csv(file: UploadFile = File(...)):
                 'compte_nom': compte_info.get('nom'),
                 'import_date': datetime.now().isoformat(),
                 'hash_unique': hash_unique,
-                'category_id': '',
+                'category_ids': '',  # Comma-separated list of category IDs
                 'justificatif_path': '',
                 # Inclure montant pour l'affichage frontend (signe: negatif=debit, positif=credit)
                 'montant': montant_val,
@@ -215,6 +219,7 @@ async def get_transactions(
     compte: Optional[str] = None,
     category_id: Optional[int] = None,
     non_categorise_only: bool = False,
+    non_categorise: bool = False,  # Alias for backward compatibility
     date_debut: Optional[str] = None,
     date_fin: Optional[str] = None,
     type_operation: Optional[str] = None,
@@ -227,7 +232,7 @@ async def get_transactions(
     """Liste les transactions avec filtres."""
     repo = get_transaction_repo()
     
-    if non_categorise_only:
+    if non_categorise_only or non_categorise:
         transactions = repo.get_uncategorized()
     else:
         transactions = repo.get_all()
@@ -240,7 +245,12 @@ async def get_transactions(
         transactions = [t for t in transactions if compte in str(t.get('compte_iban', ''))]
     
     if category_id:
-        transactions = [t for t in transactions if str(t.get('category_id')) == str(category_id)]
+        # Filter by category - check if category_id is in the comma-separated list
+        transactions = [
+            t for t in transactions 
+            if str(category_id) in str(t.get('category_ids', '')).split(',')
+            or str(category_id) == str(t.get('category_id', ''))  # Backward compat
+        ]
     
     if date_debut:
         transactions = [t for t in transactions if str(t.get('date_operation', '')) >= date_debut]
@@ -275,16 +285,61 @@ async def get_transactions(
     # Limiter le nombre de resultats
     transactions = transactions[:limit]
     
-    # Ajouter les infos de categorie
+    # Ajouter les infos de categories (support multi-categories)
     cat_repo = get_category_repo()
-    categories = {str(c['id']): c for c in cat_repo.get_all()}
+    all_categories = cat_repo.get_all()
+    
+    # Build dict - normalize all IDs to strings
+    categories = {}
+    for c in all_categories:
+        cid = c.get('id')
+        if cid is not None and str(cid).strip():
+            # Normalize ID - convert "1.0" -> "1", etc.
+            normalized_id = str(cid).strip()
+            try:
+                # Try to convert to int if it's numeric
+                if normalized_id.replace('.', '', 1).replace('-', '', 1).isdigit():
+                    normalized_id = str(int(float(normalized_id)))
+            except:
+                pass
+            categories[normalized_id] = c
+    
+    logger.info(f"[CATEGORIES] {len(categories)} categories loaded, IDs: {list(categories.keys())}")
+    
+    matched_count = 0
+    unmatched_count = 0
     
     for t in transactions:
-        cat_id = str(t.get('category_id', ''))
-        if cat_id and cat_id in categories:
-            t['category'] = categories[cat_id]
-        else:
-            t['category'] = None
+        # Parse category_ids (comma-separated string)
+        cat_ids_raw = t.get('category_ids', '') or t.get('category_id', '')  # Backward compat
+        
+        cat_list = []
+        if cat_ids_raw and str(cat_ids_raw).strip():
+            # Split by comma and normalize each ID
+            id_strings = str(cat_ids_raw).split(',')
+            for id_str in id_strings:
+                id_str = id_str.strip()
+                if not id_str:
+                    continue
+                
+                # Normalize
+                try:
+                    if id_str.replace('.', '', 1).replace('-', '', 1).isdigit():
+                        id_str = str(int(float(id_str)))
+                except:
+                    pass
+                
+                if id_str in categories:
+                    cat_list.append(categories[id_str])
+                    matched_count += 1
+                else:
+                    unmatched_count += 1
+                    logger.warning(f"[CATEGORIES] Transaction {t.get('id')}: category_id '{id_str}' not found")
+        
+        # Set categories array (for multi-category support)
+        t['categories'] = cat_list
+        # Keep 'category' for backward compatibility (first category or None)
+        t['category'] = cat_list[0] if cat_list else None
         
         # S'assurer que montant existe (pour les anciennes donnees)
         if not t.get('montant'):
@@ -292,7 +347,34 @@ async def get_transactions(
             credit = float(t.get('credit') or 0)
             t['montant'] = credit - debit if credit else -debit
     
+    logger.info(f"[CATEGORIES] Summary: {matched_count} matched, {unmatched_count} unmatched")
+    
     return {"transactions": transactions, "count": len(transactions)}
+
+
+@app.get("/api/transactions/{transaction_id}/debug")
+async def debug_transaction(transaction_id: int):
+    """Debug endpoint pour voir les données brutes d'une transaction."""
+    repo = get_transaction_repo()
+    transaction = repo.get_by_id(transaction_id)
+    
+    if not transaction:
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    # Get category info
+    cat_repo = get_category_repo()
+    categories = cat_repo.get_all()
+    
+    cat_ids_raw = transaction.get('category_ids', '')
+    parsed_ids = [s.strip() for s in str(cat_ids_raw).split(',') if s.strip()]
+    
+    return {
+        "transaction": transaction,
+        "category_ids_raw": cat_ids_raw,
+        "category_ids_parsed": parsed_ids,
+        "category_id_old": transaction.get('category_id'),  # Old field for backward compat
+        "all_categories": categories,
+    }
 
 
 @app.get("/api/transactions/comptes")
@@ -322,18 +404,240 @@ async def get_comptes():
     return {"comptes": list(comptes.values())}
 
 
+class TransactionUpdate(BaseModel):
+    category_ids: Optional[List[int]] = None
+    category_id: Optional[int] = None  # Backward compatibility
+
+
 @app.patch("/api/transactions/{transaction_id}")
-async def update_transaction(transaction_id: int, category_id: Optional[int] = None):
-    """Met a jour une transaction (categorie)."""
+async def update_transaction(transaction_id: int, update: TransactionUpdate):
+    """Met a jour une transaction (categories)."""
     repo = get_transaction_repo()
     
-    update_data = {}
-    if category_id is not None:
-        update_data['category_id'] = category_id
+    logger.info(f"[UPDATE] PATCH /api/transactions/{transaction_id}")
     
-    success = repo.update(transaction_id, update_data)
+    # First check the transaction exists
+    before_tx = repo.get_by_id(transaction_id)
+    if not before_tx:
+        logger.error(f"[UPDATE] Transaction {transaction_id} not found!")
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    logger.info(f"[UPDATE] Before: category_ids = '{before_tx.get('category_ids', '')}'")
+    
+    update_data = {}
+    
+    # Support both single category (backward compat) and multiple categories
+    if update.category_ids is not None:
+        # Multi-category mode
+        cat_ids_str = ','.join(str(cid) for cid in update.category_ids)
+        update_data['category_ids'] = cat_ids_str
+        logger.info(f"[UPDATE] Setting category_ids = '{cat_ids_str}'")
+    elif update.category_id is not None:
+        # Single category mode (backward compat)
+        update_data['category_ids'] = str(update.category_id)
+        logger.info(f"[UPDATE] Setting category_ids = '{update.category_id}' (single mode)")
+    
+    if update_data:
+        success = repo.update(transaction_id, update_data)
+        logger.info(f"[UPDATE] Update returned: {success}")
+        
+        if not success:
+            raise HTTPException(status_code=404, detail="Transaction non trouvee")
+        
+        # Verify the update
+        updated_tx = repo.get_by_id(transaction_id)
+        if updated_tx:
+            logger.info(f"[UPDATE] After: category_ids = '{updated_tx.get('category_ids', '')}' (type: {type(updated_tx.get('category_ids', '')).__name__})")
+        else:
+            logger.error(f"[UPDATE] Transaction {transaction_id} not found after update!")
+    
+    return {"success": True}
+
+
+@app.delete("/api/transactions/{transaction_id}")
+async def delete_transaction(transaction_id: int):
+    """Supprime une transaction."""
+    repo = get_transaction_repo()
+    success = repo.delete(transaction_id)
+    
     if not success:
         raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    return {"success": True}
+
+
+@app.post("/api/transactions/{transaction_id}/categories/{category_id}")
+async def add_category_to_transaction(transaction_id: int, category_id: int):
+    """Ajoute une catégorie à une transaction."""
+    repo = get_transaction_repo()
+    
+    tx = repo.get_by_id(transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    # Get current category IDs
+    current_ids = str(tx.get('category_ids', '')).strip()
+    id_list = [s.strip() for s in current_ids.split(',') if s.strip()]
+    
+    # Add new category if not already present
+    cat_id_str = str(category_id)
+    if cat_id_str not in id_list:
+        id_list.append(cat_id_str)
+        new_ids = ','.join(id_list)
+        repo.update(transaction_id, {'category_ids': new_ids})
+        logger.info(f"[CATEGORIES] Added category {category_id} to transaction {transaction_id}: '{new_ids}'")
+    
+    return {"success": True, "category_ids": id_list}
+
+
+@app.delete("/api/transactions/{transaction_id}/categories/{category_id}")
+async def remove_category_from_transaction(transaction_id: int, category_id: int):
+    """Retire une catégorie d'une transaction."""
+    repo = get_transaction_repo()
+    
+    tx = repo.get_by_id(transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    # Get current category IDs
+    current_ids = str(tx.get('category_ids', '')).strip()
+    id_list = [s.strip() for s in current_ids.split(',') if s.strip()]
+    
+    # Remove category
+    cat_id_str = str(category_id)
+    if cat_id_str in id_list:
+        id_list.remove(cat_id_str)
+        new_ids = ','.join(id_list)
+        repo.update(transaction_id, {'category_ids': new_ids})
+        logger.info(f"[CATEGORIES] Removed category {category_id} from transaction {transaction_id}: '{new_ids}'")
+    
+    return {"success": True, "category_ids": id_list}
+
+
+class BulkDeleteRequest(BaseModel):
+    ids: List[int]
+
+
+@app.post("/api/transactions/bulk-delete")
+async def bulk_delete_transactions(request: BulkDeleteRequest):
+    """Supprime plusieurs transactions en une seule fois."""
+    repo = get_transaction_repo()
+    deleted_count = repo.bulk_delete(request.ids)
+    
+    return {"success": True, "deleted": deleted_count}
+
+
+@app.post("/api/transactions/{transaction_id}/attachment")
+async def upload_transaction_attachment(transaction_id: int, file: UploadFile = File(...)):
+    """Upload un justificatif pour une transaction."""
+    repo = get_transaction_repo()
+    gs = get_google_service()
+    
+    # Check transaction exists
+    tx = repo.get_by_id(transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    try:
+        # Read file content
+        content = await file.read()
+        
+        # Generate filename with transaction ID
+        file_ext = os.path.splitext(file.filename)[1]
+        drive_filename = f"tx_{transaction_id}_justificatif{file_ext}"
+        
+        # Get current year for folder organization
+        current_year = datetime.now().year
+        
+        # Create year folder and Justificatifs subfolder if needed
+        year_folder_id = gs.get_or_create_folder(str(current_year))
+        justificatifs_folder_id = gs.get_or_create_folder("Justificatifs", parent_id=year_folder_id)
+        
+        # Upload to Google Drive in the Justificatifs folder
+        file_id = gs.upload_bytes(
+            content, 
+            drive_filename, 
+            file.content_type or 'application/octet-stream',
+            folder_id=justificatifs_folder_id
+        )
+        
+        if not file_id:
+            raise HTTPException(status_code=500, detail="Erreur lors de l'upload vers Google Drive")
+        
+        # Update transaction with file ID and link
+        file_link = gs.get_file_link(file_id)
+        repo.update(transaction_id, {
+            'justificatif_path': file_id,  # Store file_id for later download
+            'justificatif_link': file_link,  # Store link for quick access
+            'justificatif_filename': file.filename
+        })
+        
+        logger.info(f"[ATTACHMENT] Uploaded {file.filename} for transaction {transaction_id}: {file_id} in /{current_year}/Justificatifs")
+        
+        return {
+            "success": True,
+            "file_id": file_id,
+            "file_link": file_link,
+            "filename": file.filename
+        }
+    except Exception as e:
+        logger.error(f"[ATTACHMENT] Error uploading: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lors de l'upload: {str(e)}")
+
+
+@app.get("/api/transactions/{transaction_id}/attachment")
+async def download_transaction_attachment(transaction_id: int):
+    """Télécharge le justificatif d'une transaction."""
+    repo = get_transaction_repo()
+    gs = get_google_service()
+    
+    tx = repo.get_by_id(transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    file_id = tx.get('justificatif_path')
+    if not file_id:
+        raise HTTPException(status_code=404, detail="Aucun justificatif pour cette transaction")
+    
+    try:
+        # Download from Google Drive
+        content = gs.download_file(file_id)
+        if not content:
+            raise HTTPException(status_code=404, detail="Fichier introuvable sur Google Drive")
+        
+        filename = tx.get('justificatif_filename', 'justificatif')
+        
+        return Response(
+            content=content,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        )
+    except Exception as e:
+        logger.error(f"[ATTACHMENT] Error downloading: {e}")
+        raise HTTPException(status_code=500, detail=f"Erreur lors du téléchargement: {str(e)}")
+
+
+@app.delete("/api/transactions/{transaction_id}/attachment")
+async def delete_transaction_attachment(transaction_id: int):
+    """Supprime le justificatif d'une transaction."""
+    repo = get_transaction_repo()
+    gs = get_google_service()
+    
+    tx = repo.get_by_id(transaction_id)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction non trouvee")
+    
+    file_id = tx.get('justificatif_path')
+    if file_id:
+        # Delete from Google Drive
+        gs.delete_file(file_id)
+    
+    # Clear justificatif fields
+    repo.update(transaction_id, {
+        'justificatif_path': '',
+        'justificatif_link': '',
+        'justificatif_filename': ''
+    })
     
     return {"success": True}
 
@@ -358,6 +662,10 @@ async def get_categories(type: Optional[str] = None):
         categories = repo.get_by_type(type)
     else:
         categories = repo.get_all()
+    
+    logger.info(f"GET /api/categories returning {len(categories)} categories")
+    if categories:
+        logger.info(f"First category: {categories[0]}")
     
     return {"categories": categories}
 
@@ -394,6 +702,65 @@ async def delete_category(category_id: int):
         raise HTTPException(status_code=404, detail="Categorie non trouvee")
     
     return {"success": True}
+
+
+@app.post("/api/transactions/migrate-categories")
+async def migrate_categories():
+    """Migre les anciennes données category_id vers category_ids."""
+    repo = get_transaction_repo()
+    transactions = repo.get_all()
+    
+    migrated = 0
+    for tx in transactions:
+        old_cat_id = tx.get('category_id')
+        current_cat_ids = tx.get('category_ids', '')
+        
+        # Si category_ids est vide mais category_id a une valeur
+        if old_cat_id and str(old_cat_id).strip() and not current_cat_ids:
+            repo.update(tx['id'], {'category_ids': str(old_cat_id)})
+            migrated += 1
+    
+    return {
+        "success": True,
+        "migrated": migrated,
+        "total": len(transactions)
+    }
+
+
+@app.post("/api/categories/init-defaults")
+async def init_default_categories():
+    """Initialise les catégories par défaut si elles n'existent pas."""
+    repo = get_category_repo()
+    
+    default_categories = [
+        # Dépenses
+        {'name': 'Événements', 'type': 'depense', 'color': '#ef4444', 'icon': 'calendar', 'is_default': True},
+        {'name': 'Communication', 'type': 'depense', 'color': '#f97316', 'icon': 'megaphone', 'is_default': True},
+        {'name': 'Matériel', 'type': 'depense', 'color': '#f59e0b', 'icon': 'package', 'is_default': True},
+        {'name': 'Administratif', 'type': 'depense', 'color': '#8b5cf6', 'icon': 'file-text', 'is_default': True},
+        {'name': 'Restauration', 'type': 'depense', 'color': '#ec4899', 'icon': 'utensils', 'is_default': True},
+        {'name': 'Transport', 'type': 'depense', 'color': '#06b6d4', 'icon': 'car', 'is_default': True},
+        # Recettes
+        {'name': 'Cotisations', 'type': 'recette', 'color': '#22c55e', 'icon': 'users', 'is_default': True},
+        {'name': 'Sponsoring', 'type': 'recette', 'color': '#10b981', 'icon': 'award', 'is_default': True},
+        {'name': 'Ventes', 'type': 'recette', 'color': '#14b8a6', 'icon': 'shopping-cart', 'is_default': True},
+        {'name': 'Subventions', 'type': 'recette', 'color': '#0ea5e9', 'icon': 'gift', 'is_default': True},
+    ]
+    
+    created_count = 0
+    existing = repo.get_all()
+    existing_names = {c['name'] for c in existing}
+    
+    for cat_data in default_categories:
+        if cat_data['name'] not in existing_names:
+            repo.create(cat_data)
+            created_count += 1
+    
+    return {
+        "success": True,
+        "created": created_count,
+        "total": len(repo.get_all())
+    }
 
 
 # ==========================================

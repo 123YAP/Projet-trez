@@ -68,6 +68,10 @@ class GoogleRepository:
         """Supprime un enregistrement."""
         return self.gs.delete_row(self.sheet_name, id)
     
+    def bulk_delete(self, ids: List[int]) -> int:
+        """Supprime plusieurs enregistrements en une seule opération."""
+        return self.gs.bulk_delete_rows(self.sheet_name, ids)
+    
     def count(self, filters: Dict[str, Any] = None) -> int:
         """Compte les enregistrements."""
         return len(self.get_all(filters))
@@ -120,7 +124,11 @@ class TransactionRepository(GoogleRepository):
     def get_uncategorized(self) -> List[Dict[str, Any]]:
         """Récupère les transactions non catégorisées."""
         rows = self.get_all()
-        return [r for r in rows if not r.get('category_id') or r.get('category_id') == '']
+        return [
+            r for r in rows 
+            if (not r.get('category_ids') or str(r.get('category_ids', '')).strip() == '') 
+            and (not r.get('category_id') or str(r.get('category_id', '')).strip() == '')
+        ]
     
     def get_by_date_range(self, start_date: date, end_date: date) -> List[Dict[str, Any]]:
         """Récupère les transactions dans une plage de dates."""

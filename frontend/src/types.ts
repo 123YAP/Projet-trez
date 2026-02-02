@@ -17,9 +17,13 @@ export interface Transaction {
   devise: string;
   libelle_interbancaire: string | null;
   details: string | null;
-  category_id: number | null;
-  category: Category | null;
-  justificatif_path: string | null;
+  category_id: number | null;  // Deprecated - kept for backward compatibility
+  category_ids?: string;  // Comma-separated list of category IDs
+  category: Category | null;  // Deprecated - first category for backward compat
+  categories?: Category[];  // Array of categories (new multi-category support)
+  justificatif_path: string | null;  // Google Drive file ID
+  justificatif_link?: string | null;  // Google Drive link
+  justificatif_filename?: string | null;  // Original filename
   compte_iban: string | null;
   compte_nom: string | null;
   hash_unique?: string;
