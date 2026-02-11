@@ -38,39 +38,56 @@ def is_port_in_use(port):
 
 def kill_existing_processes():
     """Arrête les processus existants sur les ports utilisés."""
-    if sys.platform == 'win32':
-        subprocess.run('taskkill /F /IM python.exe', shell=True, 
+    if sys.platform == "win32":
+        subprocess.run("taskkill /F /IM python.exe", shell=True,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run('taskkill /F /IM node.exe', shell=True,
+        subprocess.run("taskkill /F /IM node.exe", shell=True,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        # Linux/macOS: tuer les processus sur les ports 8000 et 5173
+        for port in (8000, 5173):
+            try:
+                subprocess.run(
+                    ["fuser", "-k", f"{port}/tcp"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+            except FileNotFoundError:
+                pass
     time.sleep(2)
+
+def _venv_python():
+    """Chemin vers l'exécutable Python du venv (Windows vs Linux/macOS)."""
+    if sys.platform == "win32":
+        return BACKEND_DIR / "venv" / "Scripts" / "python.exe"
+    return BACKEND_DIR / "venv" / "bin" / "python"
+
 
 def start_backend():
     """Démarre le serveur backend."""
     print("  [*] Démarrage du backend...")
     
-    venv_python = BACKEND_DIR / "venv" / "Scripts" / "python.exe"
+    venv_python = _venv_python()
     
     if not venv_python.exists():
         print("  [!] ERREUR: Environnement Python non trouvé.")
         print(f"      Chemin attendu: {venv_python}")
-        print("  [!] Exécutez d'abord INSTALL.bat")
+        print("  [!] Exécutez d'abord install.sh (Linux) ou INSTALL.bat (Windows)")
         return None
     
     env = os.environ.copy()
     env['PYTHONPATH'] = str(BACKEND_DIR)
     
-    # Lancer dans une nouvelle fenêtre minimisée
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startupinfo.wShowWindow = 6  # SW_MINIMIZE
+    kwargs = {"cwd": str(BACKEND_DIR), "env": env}
+    if sys.platform == "win32":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 6  # SW_MINIMIZE
+        kwargs["startupinfo"] = startupinfo
+        kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
     
     process = subprocess.Popen(
         [str(venv_python), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"],
-        cwd=str(BACKEND_DIR),
-        env=env,
-        startupinfo=startupinfo,
-        creationflags=subprocess.CREATE_NEW_CONSOLE
+        **kwargs
     )
     
     # Attendre que le backend soit prêt
@@ -95,21 +112,19 @@ def start_frontend():
     node_modules = FRONTEND_DIR / "node_modules"
     if not node_modules.exists():
         print("  [!] ERREUR: node_modules non trouvé.")
-        print("  [!] Exécutez d'abord INSTALL.bat")
+        print("  [!] Exécutez d'abord install.sh (Linux) ou INSTALL.bat (Windows)")
         return None
     
-    # Lancer dans une nouvelle fenêtre minimisée
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startupinfo.wShowWindow = 6  # SW_MINIMIZE
+    npm_cmd = "npm.cmd run dev" if sys.platform == "win32" else "npm run dev"
+    kwargs = {"cwd": str(FRONTEND_DIR), "shell": True}
+    if sys.platform == "win32":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 6  # SW_MINIMIZE
+        kwargs["startupinfo"] = startupinfo
+        kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
     
-    process = subprocess.Popen(
-        'npm.cmd run dev',
-        cwd=str(FRONTEND_DIR),
-        startupinfo=startupinfo,
-        creationflags=subprocess.CREATE_NEW_CONSOLE,
-        shell=True
-    )
+    process = subprocess.Popen(npm_cmd, **kwargs)
     
     # Attendre que le frontend soit prêt
     print("      Attente du serveur...", end="", flush=True)

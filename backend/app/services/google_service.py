@@ -200,7 +200,7 @@ class GoogleService:
                 'emitter_address', 'emitter_siret', 'lines', 'subtotal', 'tax_rate',
                 'tax_amount', 'total', 'payment_method', 'payment_reference',
                 'bank_account', 'is_paid', 'paid_date', 'notes', 'pdf_path',
-                'signature_image', 'created_at', 'updated_at'
+                'signature_image', 'signer_name', 'created_at', 'updated_at'
             ],
             'ExpenseReports': [
                 'id', 'number', 'requester_name', 'requester_email', 'requester_iban',

@@ -511,9 +511,12 @@ N TVA intracommunautaire: {AECS_INFO['tva_intra']}"""
             except Exception as e:
                 print(f"Erreur chargement signature: {e}")
         
-        # Texte du signataire
+        # Texte du signataire (nom choisi via dropdown : Antoine ou Alexia)
+        signer_label = data.get('signer_name') or "Antoine Kerneis - Vice Trésorier"
+        # Échapper pour le HTML ReportLab
+        signer_label = signer_label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         signer_info = Paragraph(
-            "<b>Theophile Raybaud</b><br/>Tresorier de l'A.E.C.S<br/>theophile.raybaud@student-cs.fr", 
+            f"<b>{signer_label}</b>",
             self.styles['InvoiceSmall']
         )
         

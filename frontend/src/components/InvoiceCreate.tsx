@@ -37,6 +37,11 @@ export default function InvoiceCreate({ onBack, onCreated }: InvoiceCreateProps)
   // Signature
   const signatureRef = useRef<SignatureCanvasRef>(null);
   const [signatureData, setSignatureData] = useState<string | null>(null);
+  const SIGNER_OPTIONS = [
+    'Antoine Kerneis - Vice Trésorier',
+    'Alexia Gibault - Trésorière',
+  ] as const;
+  const [signerName, setSignerName] = useState<string>(SIGNER_OPTIONS[0]);
   
   // Charger les comptes bancaires
   useEffect(() => {
@@ -99,6 +104,7 @@ export default function InvoiceCreate({ onBack, onCreated }: InvoiceCreateProps)
           bank_account: selectedBankAccount,
           notes: notes || undefined,
           signature_image: signatureData || undefined,
+          signer_name: signerName || undefined,
         }),
       });
       
@@ -365,6 +371,18 @@ export default function InvoiceCreate({ onBack, onCreated }: InvoiceCreateProps)
             <span className="w-8 h-8 bg-rose-500/20 text-rose-400 rounded-lg flex items-center justify-center text-sm font-bold border border-rose-500/30">6</span>
             Signature
           </h2>
+          <div className="mb-4">
+            <label className="block text-sm font-medium text-slate-400 mb-2">Nom du signataire sur la facture</label>
+            <select
+              value={signerName}
+              onChange={(e) => setSignerName(e.target.value)}
+              className="w-full max-w-md px-4 py-2.5 rounded-xl bg-slate-800/50 border border-slate-600/50 text-slate-100 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/30 outline-none transition-all"
+            >
+              {SIGNER_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+            </select>
+          </div>
           <p className="text-sm text-slate-400 mb-4">
             Dessinez votre signature ci-dessous. Elle apparaîtra sur la facture PDF.
           </p>

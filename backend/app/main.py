@@ -785,6 +785,7 @@ class InvoiceCreate(BaseModel):
     bank_account: str = "AECS"
     notes: Optional[str] = None
     signature_image: Optional[str] = None
+    signer_name: Optional[str] = None  # "Antoine Kerneis - Vice Trésorier" ou "Alexia Gibault - Trésorière"
 
 
 @app.get("/api/invoices")
@@ -832,6 +833,7 @@ async def create_invoice(invoice: InvoiceCreate):
         'bank_account': invoice.bank_account,
         'notes': invoice.notes,
         'signature_image': invoice.signature_image,
+        'signer_name': invoice.signer_name,
         'is_paid': False,
         'pdf_path': '',
     }
@@ -853,6 +855,7 @@ async def create_invoice(invoice: InvoiceCreate):
         'bank_account': invoice.bank_account,
         'notes': invoice.notes,
         'signature_image': invoice.signature_image,
+        'signer_name': invoice.signer_name,
     }
     
     try:
@@ -906,6 +909,7 @@ async def get_invoice_pdf(invoice_id: int):
         'bank_account': invoice.get('bank_account', 'AECS'),
         'notes': invoice.get('notes'),
         'signature_image': invoice.get('signature_image'),
+        'signer_name': invoice.get('signer_name'),
     }
     
     pdf_bytes = pdf_generator.generate(pdf_data)
